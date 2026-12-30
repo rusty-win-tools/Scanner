@@ -1,0 +1,27 @@
+[package]
+name = "scanner"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata.rusty]
+app = "Scanner"
+
+[dependencies]
+pulse_ui = { path = "ui" }
+anyhow = "1"
+rfd = "0.15"
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff"] }
+pdf-writer = "0.16"
+windows = { version = "0.62", features = [
+    "Foundation", "Globalization", "Graphics_Imaging", "Media_Capture_Frames",
+    "Media_MediaProperties", "Media_Ocr", "Storage_Streams", "Win32_System_WinRT"
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 2
+strip = true
