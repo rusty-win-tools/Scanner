@@ -6,9 +6,7 @@ Rusty Scanner turns phone pictures and live webcam frames into ordered document 
 
 ## Windows downloads
 
-These links use the latest published release. Sign in to GitHub with repository access. If there is no release yet, [build the installer locally](#build-the-windows-installer).
-
-Check **Settings > System > About > System type** if you're unsure which file to use.
+Choose the download that matches **Settings > System > About > System type**. No GitHub account is required.
 
 | Your PC | Installer | Portable |
 | --- | --- | --- |
@@ -19,7 +17,9 @@ Check **Settings > System > About > System type** if you're unsure which file to
 - **Portable:** Extract the ZIP to a folder and run `Scanner.exe`. No setup is required.
 
 Find standalone executables and checksums on the [release page](https://github.com/rusty-win-tools/Scanner/releases).
-To check a download, compare its `Get-FileHash` result in PowerShell with the entry for that filename in `SHA256SUMS.txt`.
+To verify an MSI, ZIP or EXE, open PowerShell in your download folder and run
+`Get-FileHash .\Scanner-windows-x64.msi -Algorithm SHA256`, replacing the filename with yours.
+Compare the hash with the entry for that filename in `SHA256SUMS.txt` from the same release.
 
 ## Workflow
 
