@@ -73,6 +73,13 @@ Click the issue count to reopen details. For camera problems, check **Settings â
 
 If the destination already contains a file of the same name, choose a new name or folder. Cancellation and some errors leave already completed images in place. A PDF is published only when complete. Export smaller batches or reduce JPEG quality if memory or output size is an issue.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
