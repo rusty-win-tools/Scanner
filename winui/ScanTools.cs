@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
@@ -29,21 +30,34 @@ public sealed partial class MainWindow
         return new Rect((preview.ActualWidth - width) / 2, (preview.ActualHeight - height) / 2, width, height);
     }
 
-    private void BuildAdjustments()
+    private static StackPanel Adjustment(Slider slider)
+    {
+        var title = slider.Header?.ToString() ?? "";
+        slider.Header = null;
+        AutomationProperties.SetName(slider, title);
+        string Reading() => slider.Value.ToString(slider.StepFrequency < 1 ? "0.0" : "0");
+        var value = RustyUi.Cell(Reading(), numeric: true);
+        slider.ValueChanged += (_, _) => value.Text = Reading();
+        return new StackPanel { Children = { RustyUi.Cells((RustyUi.Cell(title), 3), (value, 1)), slider } };
+    }
+
+    private void BuildAdjustments(FrameworkElement zoomControls, Border draftBadge)
     {
         static double[][] Points(JsonElement data) => data.EnumerateArray().Select(q => new[] { q[0].GetDouble(), q[1].GetDouble() }).ToArray();
         int index = Position;
         pendingCrops.TryGetValue(index, out var draft);
         var quad = draft?.Quad.ToArray() ?? Points(Active.GetProperty("quad"));
-        var filter = new ComboBox { Header = "Finish", ItemsSource = Filters, SelectedIndex = draft?.Filter ?? Active.GetProperty("filter").GetInt32() };
+        var filter = new ComboBox { Header = "Finish", ItemsSource = Filters, SelectedIndex = draft?.Filter ?? Active.GetProperty("filter").GetInt32(),
+            HorizontalAlignment = HorizontalAlignment.Stretch };
         Slider Setting(string header, string key, double min, double max, double? pending, double step = 1) =>
             new() { Header = header, Minimum = min, Maximum = max, StepFrequency = step, Value = pending ?? Active.GetProperty(key).GetDouble() };
         var angle = Setting("Straighten (degrees)", "angle", -15, 15, draft?.Angle, .1);
         var brightness = Setting("Brightness", "brightness", -70, 70, draft?.Brightness);
         var contrast = Setting("Contrast", "contrast", -60, 100, draft?.Contrast);
         var ink = Setting("Ink threshold", "detail", 1, 60, draft?.Detail);
+        var contrastField = Adjustment(contrast);
+        var inkField = Adjustment(ink);
         var status = Detail("");
-        var zoomControls = ScanZoomControls();
         var apply = ActionButton("Apply crop & finish", () => PerformAsync("Applying changes…", async () =>
         {
             if (!pendingCrops.TryGetValue(index, out var edit)) return;
@@ -71,14 +85,15 @@ public sealed partial class MainWindow
         }
         void UpdateFilter()
         {
-            contrast.Visibility = ShowIf(filter.SelectedIndex != 3);
-            ink.Visibility = ShowIf(filter.SelectedIndex == 3);
+            contrastField.Visibility = ShowIf(filter.SelectedIndex != 3);
+            inkField.Visibility = ShowIf(filter.SelectedIndex == 3);
         }
         void Changed()
         {
             if (filter.SelectedIndex < 0) return;
             pendingCrops[index] = new(quad.ToArray(), filter.SelectedIndex, (int)brightness.Value, (int)contrast.Value, (int)ink.Value, angle.Value);
             undo.Content = "Discard draft";
+            draftBadge.Visibility = Visibility.Visible;
             apply.IsEnabled = undo.IsEnabled = true;
             status.Text = "Draft · switch to Result to preview or apply to keep.";
             Proof();
@@ -88,10 +103,15 @@ public sealed partial class MainWindow
         UpdateFilter();
         var select = new ComboBox
         {
-            Header = "Corner to reposition", ItemsSource = new[] { "1 · Top left", "2 · Top right", "3 · Bottom right", "4 · Bottom left" }, SelectedIndex = 0
+            Header = "Corner to reposition", ItemsSource = new[] { "1 · Top left", "2 · Top right", "3 · Bottom right", "4 · Bottom left" },
+            SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch
         };
         var crop = new StackPanel { Spacing = 8 };
-        var coordinates = Detail("");
+        var cropFrame = RustyUi.Inset(crop);
+        var xPosition = RustyUi.Cell("", numeric: true);
+        var yPosition = RustyUi.Cell("", numeric: true);
+        var cropWarning = Detail("Keep corners clockwise and apart. Last valid crop retained.");
+        cropWarning.Visibility = Visibility.Collapsed;
         int width = Pages[index].GetProperty("width").GetInt32(), height = Pages[index].GetProperty("height").GetInt32();
         Task SetQuad(double[][] next)
         {
@@ -104,15 +124,18 @@ public sealed partial class MainWindow
         }
         var auto = ActionButton("Auto crop", () => SetQuad(Points(Active.GetProperty("autoQuad"))));
         auto.IsEnabled = Active.GetProperty("detected").GetBoolean();
-        crop.Children.Add(Detail("Drag a handle to magnify the edge, or click a new position. Keys 1–4 select a corner; arrows move one pixel, Shift moves ten."));
         crop.Children.Add(select);
-        crop.Children.Add(coordinates);
-        crop.Children.Add(Strip(auto, ActionButton("Full frame", () => SetQuad([[0,0],[1,0],[1,1],[0,1]]))));
+        crop.Children.Add(RustyUi.Cells((Caption("X"), .28), (xPosition, 1), (Caption("Y"), .28), (yPosition, 1)));
+        crop.Children.Add(cropWarning);
+        crop.Children.Add(RustyUi.Toolbar(auto, ActionButton("Full frame", () => SetQuad([[0,0],[1,0],[1,1],[0,1]]))));
+        crop.Children.Add(Detail("Drag to magnify an edge or click to set a corner. Keys 1–4 select; arrows move one pixel, Shift moves ten."));
         drawSelection = () =>
         {
             if (select.SelectedIndex < 0) return;
             var p = quad[select.SelectedIndex];
-            coordinates.Text = invalidCrop ? "Keep corners clockwise and apart. Last valid crop retained." : $"X {p[0] * width:F0} · Y {p[1] * height:F0} px";
+            xPosition.Text = $"{p[0] * width:F0} px";
+            yPosition.Text = $"{p[1] * height:F0} px";
+            cropWarning.Visibility = ShowIf(invalidCrop);
             DrawCrop(quad, select.SelectedIndex);
         };
         select.SelectionChanged += (_, _) =>
@@ -161,12 +184,20 @@ public sealed partial class MainWindow
             var p = quad[select.SelectedIndex];
             Reposition(p[0] + (double)dx / width, p[1] + (double)dy / height, false);
         };
+        var corners = new ToggleButton { Content = "Corners", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var result = new ToggleButton { Content = "Result", HorizontalAlignment = HorizontalAlignment.Stretch };
+        ToolTipService.SetToolTip(corners, "Adjust corners (V)");
+        ToolTipService.SetToolTip(result, "Preview result (V)");
+        corners.Click += (_, _) => ShowImage(true);
+        result.Click += (_, _) => ShowImage(false);
         void ShowImage(bool source)
         {
             ZoomScan(1);
             showSource = source;
+            corners.IsChecked = source;
+            result.IsChecked = !source;
             scanImage.Source = source ? sourceImage : resultImage;
-            guides.Visibility = crop.Visibility = ShowIf(source);
+            guides.Visibility = cropFrame.Visibility = ShowIf(source);
             zoomControls.Visibility = ShowIf(!source);
             status.Text = pendingCrops.ContainsKey(index) ? "Draft · switch to Result to preview or apply to keep." : "Edits never change the original photo.";
             drawSelection?.Invoke();
@@ -174,12 +205,12 @@ public sealed partial class MainWindow
         }
         switchView = () => ShowImage(!showSource);
         ShowImage(showSource);
-        Add(Strip(ActionButton("Corners", () => { ShowImage(true); return Task.CompletedTask; }),
-            ActionButton("Result", () => { ShowImage(false); return Task.CompletedTask; }), zoomControls), crop,
-            status, apply, undo, filter, brightness, contrast, ink, angle,
-            Strip(ActionButton("Rotate left", () => AdjustSavedAsync(new { op = "rotate", clockwise = false })),
+        ToolTipService.SetToolTip(undo, "Undo or discard draft (Ctrl+Z)");
+        Add(RustyUi.Cells((corners, 1), (result, 1)), status, RustyUi.Toolbar(apply, undo), cropFrame,
+            filter, Adjustment(brightness), contrastField, inkField, Adjustment(angle),
+            RustyUi.Toolbar(ActionButton("Rotate left", () => AdjustSavedAsync(new { op = "rotate", clockwise = false })),
                 ActionButton("Rotate right", () => AdjustSavedAsync(new { op = "rotate", clockwise = true }))),
-            Strip(ActionButton("Level text", () => AdjustSavedAsync(new { op = "level" })), ActionButton("Reset", () => AdjustSavedAsync(new { op = "reset" }))));
+            RustyUi.Toolbar(ActionButton("Level text", () => AdjustSavedAsync(new { op = "level" })), ActionButton("Reset", () => AdjustSavedAsync(new { op = "reset" }))));
     }
 
     private Task AdjustSavedAsync(object command)
@@ -224,18 +255,20 @@ public sealed partial class MainWindow
     private ListView PageList(bool reorder)
     {
         var list = new ListView { MaxHeight = reorder ? 354 : 192, IsItemClickEnabled = true,
-            CanReorderItems = reorder, CanDragItems = reorder, AllowDrop = reorder };
+            CanReorderItems = reorder, CanDragItems = reorder, AllowDrop = reorder, ItemContainerStyle = StyleFor("ResultItem") };
         AutomationProperties.SetName(list, "Scanned pages in export order");
         for (int i = 0; i < PageCount; i++)
         {
             var page = Pages[i];
             string status = pendingCrops.ContainsKey(i) ? "Crop draft" : page.GetProperty("stale").GetBoolean() ? "Review text" : page.GetProperty("hasText").GetBoolean() ? "Text ready" : "Image";
-            var name = Caption($"{i + 1} · {page.GetProperty("name")}");
-            name.MaxWidth = 168;
-            var detail = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center,
-                Children = { name, Caption($"{page.GetProperty("finish")} · {status}") } };
-            var row = Strip(new Image { Source = thumbnails.ElementAtOrDefault(i), Width = 64, Height = 72, Stretch = Stretch.Uniform }, detail);
+            var name = page.GetProperty("name").GetString() ?? "";
+            string summary = $"{page.GetProperty("finish")} · {status}";
+            var detail = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
+                Children = { RustyUi.Cell(name), Detail(summary) } };
+            var thumbnail = new Image { Source = thumbnails.ElementAtOrDefault(i), Width = 48, Height = 58, Stretch = Stretch.Uniform };
+            var row = Row(thumbnail, detail, RustyUi.Cell($"{i + 1}", numeric: true));
             row.Tag = i;
+            AutomationProperties.SetName(row, $"Page {i + 1}, {name}, {summary}");
             list.Items.Add(row);
         }
         list.SelectedIndex = Position;
@@ -261,10 +294,11 @@ public sealed partial class MainWindow
         var down = ActionButton("Move down", () => ReorderAsync(Position, Position + 1));
         up.IsEnabled = Position > 0;
         down.IsEnabled = Position + 1 < PageCount;
-        Add(Heading("Export order"), Detail("Drag a thumbnail or use Alt+Up or Alt+Down to move it."), PageList(true), Strip(up, down),
-            Strip(ActionButton("Edit page", () => { GoTo((int)Section.Edit); return Task.CompletedTask; }, true),
-                ActionButton("Remove", RemovePageAsync)),
-            ActionButton("Add scan", () => { GoTo((int)Section.Scan); return Task.CompletedTask; }));
+        Add(Row(Heading("Export order"), new Grid(), RustyUi.Badge(PageCount == 1 ? "1 page" : $"{PageCount} pages")),
+            Detail("Drag a thumbnail or use Alt+Up or Alt+Down to move it."), PageList(true), RustyUi.Toolbar(up, down),
+            RustyUi.Toolbar(ActionButton("Edit page", () => { GoTo((int)Section.Edit); return Task.CompletedTask; }, true),
+                ActionButton("Add scan", () => { GoTo((int)Section.Scan); return Task.CompletedTask; }),
+                ActionButton("Remove", RemovePageAsync)));
     }
 
     private void ShowDraftReminder()
@@ -294,19 +328,28 @@ public sealed partial class MainWindow
             SelectedIndex = languageIndex, HorizontalAlignment = HorizontalAlignment.Stretch
         };
         language.SelectionChanged += (_, _) => { if (language.SelectedIndex >= 0) languageIndex = language.SelectedIndex; };
-        Add(Heading("Recognize locally"), language,
-            ActionButton("List installed languages", () => PerformAsync("Checking OCR languages…", async () =>
-            {
-                var list = await CallAsync(new { op = "languages" });
-                languages.RemoveRange(1, languages.Count - 1);
-                languages.AddRange(list.EnumerateArray().Select(v => (v[0].GetString() ?? "", v[1].GetString() ?? "")));
-                languageIndex = 0;
-            })), Strip(ActionButton("Read page", () => ReadAsync(false), true), ActionButton("Read all", () => ReadAsync(true))));
+        var installed = ActionButton("List languages", () => PerformAsync("Checking OCR languages…", async () =>
+        {
+            var list = await CallAsync(new { op = "languages" });
+            languages.RemoveRange(1, languages.Count - 1);
+            languages.AddRange(list.EnumerateArray().Select(v => (v[0].GetString() ?? "", v[1].GetString() ?? "")));
+            languageIndex = 0;
+        }));
+        installed.VerticalAlignment = VerticalAlignment.Bottom;
+        ToolTipService.SetToolTip(installed, "List installed OCR languages");
+        var choice = RustyUi.Cells((language, 1), (installed, 1));
+        choice.ColumnDefinitions[1].Width = GridLength.Auto;
+        var otherPages = Pages.EnumerateArray().Where((_, i) => i != Position).Count(page => page.GetProperty("hasText").GetBoolean());
+        var coverage = RustyUi.Cell("", numeric: true, muted: true);
+        refreshTextCount = () => coverage.Text = $"{otherPages + (transcription.Text.Length > 0 ? 1 : 0)} / {PageCount} with text";
+        refreshTextCount();
+        Add(Row(Heading("Local OCR"), new Grid(), coverage), choice,
+            RustyUi.Toolbar(ActionButton("Read page", () => ReadAsync(false), true), ActionButton("Read all", () => ReadAsync(true))));
         if (Pages[Position].GetProperty("stale").GetBoolean())
             Add(Detail("The image changed after recognition. Check this text against the new image."),
                 ActionButton("Mark checked", () => PerformAsync("Updating text…", () => FlushTextAsync(true))));
         Add(transcription, Detail("Edit and proofread here. Text stays with its page in memory; export it separately as UTF-8."),
-            Strip(ActionButton("Copy page text", () =>
+            RustyUi.Toolbar(ActionButton("Copy page text", () =>
             {
                 if (transcription.Text.Length == 0) throw new InvalidOperationException("There is no text to copy.");
                 var data = new DataPackage();
@@ -335,21 +378,27 @@ public sealed partial class MainWindow
         ShowDraftReminder();
         var name = new TextBox { Header = "New base name (no extension)", Text = outputName, MaxLength = 96 };
         name.TextChanged += (_, _) => outputName = name.Text;
-        var scope = new CheckBox { Content = "Current page only", IsChecked = currentOnly };
-        scope.Click += (_, _) => currentOnly = scope.IsChecked == true;
-        var format = new ComboBox { Header = "File type", ItemsSource = new[] { "PDF", "JPEG", "PNG", "Text" }, SelectedIndex = outputFormat };
-        var paper = new ComboBox { Header = "Page size", ItemsSource = new[] { "A4", "US Letter", "Actual size at DPI" }, SelectedIndex = paperIndex };
-        var margin = new NumberBox { Header = "Margin (mm)", Minimum = 0, Maximum = 30, Value = marginMm, Width = 120 };
-        var dpi = new NumberBox { Header = "DPI", Minimum = 72, Maximum = 600, Value = dpiValue, Width = 120 };
+        var scope = new CheckBox { Content = "Current page only", IsChecked = currentOnly, VerticalAlignment = VerticalAlignment.Bottom };
+        var format = new ComboBox { Header = "File type", ItemsSource = new[] { "PDF", "JPEG", "PNG", "Text" }, SelectedIndex = outputFormat,
+            HorizontalAlignment = HorizontalAlignment.Stretch };
+        var paper = new ComboBox { Header = "Page size", ItemsSource = new[] { "A4", "US Letter", "Actual size at DPI" },
+            SelectedIndex = paperIndex, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var margin = new NumberBox { Header = "Margin (mm)", Minimum = 0, Maximum = 30, Value = marginMm, MinWidth = 0 };
+        var dpi = new NumberBox { Header = "DPI", Minimum = 72, Maximum = 600, Value = dpiValue, MinWidth = 0 };
+        var dimensions = RustyUi.Cells((margin, 1), (dpi, 1));
         var quality = new Slider { Header = "JPEG quality", Minimum = 60, Maximum = 98, StepFrequency = 1, Value = qualityValue };
+        var qualityField = Adjustment(quality);
+        var selection = RustyUi.Cell("", numeric: true, muted: true);
         var description = Detail("");
         void Refresh()
         {
             outputFormat = format.SelectedIndex;
             paperIndex = paper.SelectedIndex;
-            paper.Visibility = margin.Visibility = ShowIf(outputFormat == 0);
+            selection.Text = currentOnly ? $"Page {Position + 1}" : PageCount == 1 ? "1 page" : $"All {PageCount} pages";
+            paper.Visibility = dimensions.Visibility = ShowIf(outputFormat == 0);
             dpi.Visibility = ShowIf(outputFormat == 0 && paperIndex == 2);
-            quality.Visibility = ShowIf(outputFormat is 0 or 1);
+            Grid.SetColumnSpan(margin, paperIndex == 2 ? 1 : 2);
+            qualityField.Visibility = ShowIf(outputFormat is 0 or 1);
             description.Text = outputFormat switch
             {
                 0 => "Image-only PDF with automatic page orientation. Export OCR text separately.",
@@ -357,13 +406,15 @@ public sealed partial class MainWindow
                 _ => "One image per selected page, numbered from 001."
             };
         }
+        scope.Click += (_, _) => { currentOnly = scope.IsChecked == true; Refresh(); };
         format.SelectionChanged += (_, _) => Refresh();
         paper.SelectionChanged += (_, _) => Refresh();
         margin.ValueChanged += (_, _) => { if (double.IsFinite(margin.Value)) marginMm = margin.Value; };
         dpi.ValueChanged += (_, _) => { if (double.IsFinite(dpi.Value)) dpiValue = dpi.Value; };
         quality.ValueChanged += (_, _) => qualityValue = quality.Value;
         Refresh();
-        Add(Heading("Export scan"), name, scope, format, description, paper, Strip(margin, dpi), quality,
+        Add(Row(Heading("Output"), new Grid(), selection), name, RustyUi.Cells((format, 1), (scope, 1.45)),
+            description, paper, dimensions, qualityField,
             ActionButton("Choose folder and export…", () => PerformAsync("Preparing export…", async () =>
             {
                 bool all = !currentOnly;

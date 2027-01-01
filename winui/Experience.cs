@@ -16,20 +16,26 @@ namespace RustyPreview;
 public sealed partial class MainWindow
 {
     private enum Section { Scan, Edit, Pages, Text, Export }
+    private const double ScanBreakpoint = 690;
     private static readonly string[] Filters = ["Color", "Grayscale", "Document", "Black & white"];
-    private readonly Grid scanner = new() { RowSpacing = 10, ColumnSpacing = 16 };
+    private readonly Grid scanner = new();
+    private Grid panes = new();
+    private readonly Panel fileActions = RustyUi.Toolbar();
+    private Button export = new();
     private readonly ContentControl toolbar = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly Grid preview = new();
     private readonly Image scanImage = new() { Stretch = Stretch.Uniform };
     private readonly Canvas guides = new() { Background = new SolidColorBrush(Colors.Transparent), Visibility = Visibility.Collapsed };
-    private readonly StackPanel options = new() { Spacing = 12 };
-    private readonly ScrollViewer scroll = new() { Padding = new Thickness(0, 0, 12, 12) };
+    private readonly StackPanel options = new() { Spacing = 10 };
+    private readonly ScrollViewer scroll = new() { Padding = new Thickness(14, 12, 18, 12), HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly ProgressBar progress = new() { IsIndeterminate = true, Width = 104, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock message = new() { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     private readonly DispatcherTimer cameraClock = new() { Interval = TimeSpan.FromMilliseconds(160) };
     private readonly List<(string Name, string Tag)> languages = [("Windows default", "")];
     private readonly List<BitmapImage> thumbnails = [];
-    private readonly TextBox transcription = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 185, MaxHeight = 360, MaxLength = 524288, Header = "Page text" };
+    private readonly TextBox transcription = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 185, MaxLength = 524288,
+        Header = "Page text", PlaceholderText = "Read this page or enter its text here." };
+    private Action? refreshTextCount;
     private Grid? slot;
     private Grid activity = new();
     private Button cancel = new();
@@ -37,7 +43,7 @@ public sealed partial class MainWindow
     private Section section;
     private JsonElement state;
     private BitmapImage? resultImage, sourceImage;
-    private bool busy, live, readingFrame, autoCrop = true, showSource, textChanged;
+    private bool busy, live, readingFrame, autoCrop = true, showSource, textChanged, searchedCameras;
     private int cameraGeneration, defaultFilter, languageIndex, deviceIndex;
     private string[] cameras = [];
     private string outputName = "Scan";
@@ -60,10 +66,28 @@ public sealed partial class MainWindow
         return row;
     }
 
-    private static TextBlock Detail(string text) => new() { Text = text, FontSize = 13, TextWrapping = TextWrapping.Wrap };
+    private static TextBlock Detail(string text)
+    {
+        var detail = Caption(text);
+        detail.TextWrapping = TextWrapping.Wrap;
+        detail.TextTrimming = TextTrimming.None;
+        return detail;
+    }
+
     private void Add(params UIElement[] items)
     {
         foreach (var item in items) options.Children.Add(item);
+    }
+
+    private void FitTools(double width)
+    {
+        bool text = HasPages && section == Section.Text;
+        bool stacked = width is > 0 and < ScanBreakpoint;
+        var rail = panes.ColumnDefinitions[1];
+        rail.MinWidth = stacked ? 0 : 322;
+        rail.MaxWidth = stacked ? double.PositiveInfinity : text ? 680 : 414;
+        rail.Width = new GridLength(text ? 1.5 : 1, GridUnitType.Star);
+        panes.RowDefinitions[1].Height = stacked ? new GridLength(text ? 1.15 : .85, GridUnitType.Star) : new GridLength(0);
     }
 
     private void BuildPages()
@@ -96,36 +120,39 @@ public sealed partial class MainWindow
         scanner.RowDefinitions.Add(new() { Height = GridLength.Auto });
         scanner.RowDefinitions.Add(new() { Height = GridLength.Auto });
         scanner.RowDefinitions.Add(new());
-        scanner.ColumnDefinitions.Add(new());
-        scanner.ColumnDefinitions.Add(new() { Width = new GridLength(318) });
-        Grid.SetColumnSpan(toolbar, 2);
+        toolbar.Margin = new Thickness(0, 0, 0, 10);
         cancel = ActionButton("Cancel", async () =>
         {
             await CallAsync(new { op = "cancel" });
             message.Text = "Stopping at the next processing boundary…";
         });
+        AutomationProperties.SetName(progress, "Processing scan");
         activity = Row(progress, message, cancel);
         activity.Visibility = Visibility.Collapsed;
-        Grid.SetColumnSpan(activity, 2);
+        activity.Margin = new Thickness(0, 0, 0, 8);
         Grid.SetRow(activity, 1);
         preview.Children.Add(scanImage);
         preview.Children.Add(guides);
         AutomationProperties.SetName(scanImage, "Current scan or live camera preview");
         ConfigureScanCanvas();
-        var frame = Card(viewport);
-        frame.Padding = new Thickness(12);
-        Grid.SetRow(frame, 2);
+        var frame = RustyUi.Inset(viewport);
+        frame.Padding = new Thickness(6);
         scroll.Content = options;
-        Grid.SetColumn(scroll, 1);
-        Grid.SetRow(scroll, 2);
+        scroll.SizeChanged += (_, args) => transcription.Height = Math.Clamp(args.NewSize.Height - 270, 185, 660);
+        var controls = Card(scroll);
+        controls.Padding = new Thickness(0);
+        panes = RustyUi.Pair(frame, controls, ScanBreakpoint, 1.8);
+        panes.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
+        panes.SizeChanged += (_, args) => FitTools(args.NewSize.Width);
+        Grid.SetRow(panes, 2);
         scanner.Children.Add(toolbar);
         scanner.Children.Add(activity);
-        scanner.Children.Add(frame);
-        scanner.Children.Add(scroll);
+        scanner.Children.Add(panes);
         transcription.TextChanged += (_, _) =>
         {
-            if (HasPages && section == Section.Text)
-                textChanged = transcription.Text.ReplaceLineEndings("\n") != Active.GetProperty("text").GetString();
+            if (!HasPages || section != Section.Text) return;
+            textChanged = transcription.Text.ReplaceLineEndings("\n") != Active.GetProperty("text").GetString();
+            refreshTextCount?.Invoke();
         };
         cameraClock.Tick += async (_, _) => await GuardAsync(UpdateFrameAsync);
         AppWindow.Changed += async (window, _) =>
@@ -134,10 +161,14 @@ public sealed partial class MainWindow
                 await GuardAsync(async () => { await StopCameraAsync(); RenderScanner(); });
         };
 
+        export = ActionButton("Export", () => { GoTo((int)Section.Export); return Task.CompletedTask; }, true);
+        fileActions.Children.Add(ActionButton("Import photos…", ImportPhotosAsync));
+        fileActions.Children.Add(ActionButton("New scan", ClearAsync));
+        fileActions.Children.Add(export);
+
         void Register(Section next, string title, string glyph)
         {
             var host = new Grid();
-            var actions = Strip(ActionButton("Import photos…", ImportPhotosAsync, true), ActionButton("New scan", ClearAsync));
             AddPage(title, glyph, host, async () =>
             {
                 slot?.Children.Clear();
@@ -147,7 +178,7 @@ public sealed partial class MainWindow
                 scroll.ChangeView(null, 0, null);
                 if (next != Section.Scan && live) await StopCameraAsync();
                 if (!busy) await PerformAsync("Preparing pages…", () => Task.CompletedTask);
-            }, actions);
+            }, fileActions);
         }
         Register(Section.Scan, "Scan", "\uE722");
         Register(Section.Edit, "Edit & crop", "\uE7A8");
@@ -306,8 +337,12 @@ public sealed partial class MainWindow
 
     private void RenderScanner()
     {
+        refreshTextCount = null;
         options.Children.Clear();
         ResetCanvas();
+        FitTools(panes.ActualWidth);
+        fileActions.Visibility = toolbar.Visibility = ShowIf(HasPages || live);
+        export.Visibility = ShowIf(HasPages && !live && section != Section.Export);
         if (empty != null) preview.Children.Remove(empty);
         empty = null;
         if (!live) scanImage.Source = resultImage;
@@ -316,13 +351,26 @@ public sealed partial class MainWindow
                 Content = new ScrollViewer { MaxHeight = 180, Content = Detail(string.Join("\n\n", lastIssues)) } });
         if (!HasPages || live)
         {
-            toolbar.Content = live ? Heading("Live preview · video only") : null;
+            toolbar.Content = live
+                ? Row(RustyUi.Badge("Live"), RustyUi.Cell(cameras.ElementAtOrDefault(deviceIndex) ?? "Camera"), Caption("Video only"))
+                : null;
             if (!live)
             {
-                empty = new StackPanel
+                var import = ActionButton("Import photos…", ImportPhotosAsync, true);
+                import.HorizontalAlignment = HorizontalAlignment.Center;
+                ToolTipService.SetToolTip(import, "Import photos (Ctrl+O)");
+                empty = new ScrollViewer
                 {
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Spacing = 16,
-                    Children = { new FontIcon { Glyph = "\uE8B9", FontSize = 60 }, Heading("No pages yet"), ActionButton("Import photos…", ImportPhotosAsync, true) }
+                    VerticalContentAlignment = VerticalAlignment.Center, HorizontalContentAlignment = HorizontalAlignment.Center,
+                    Content = new StackPanel
+                    {
+                        MaxWidth = 418, Padding = new Thickness(12), Spacing = 14,
+                        Children =
+                        {
+                            RustyUi.Empty("\uE8B9", "Drop photos here", "Scan up to 48 photos, 80 MiB each and 120 MP per scan. Originals stay unchanged."),
+                            import
+                        }
+                    }
                 };
                 preview.Children.Add(empty);
             }
@@ -336,14 +384,28 @@ public sealed partial class MainWindow
         back.Click += async (_, _) => await GuardAsync(() => SelectPageAsync(Position - 1));
         next.Click += async (_, _) => await GuardAsync(() => SelectPageAsync(Position + 1));
         var page = Pages[Position];
-        var title = Caption($"{(pendingCrops.ContainsKey(Position) ? "• " : "")}{page.GetProperty("name")}  ·  {page.GetProperty("width")} × {page.GetProperty("height")}  ·  {page.GetProperty("finish")}");
-        title.VerticalAlignment = VerticalAlignment.Center;
-        toolbar.Content = Row(Strip(back, new TextBlock { Text = $"{Position + 1} / {PageCount}", VerticalAlignment = VerticalAlignment.Center }, next),
-            title, ActionButton("Export", () => { GoTo((int)Section.Export); return Task.CompletedTask; }));
+        var title = new StackPanel
+        {
+            Children =
+            {
+                RustyUi.Cell(page.GetProperty("name").GetString() ?? ""),
+                RustyUi.Cell($"{page.GetProperty("width")} × {page.GetProperty("height")} px · {page.GetProperty("finish")}", muted: true)
+            }
+        };
+        var draft = RustyUi.Badge("Crop draft");
+        draft.Visibility = ShowIf(pendingCrops.ContainsKey(Position));
+        var label = RustyUi.Cells((title, 1), (draft, 1));
+        label.ColumnDefinitions[1].Width = GridLength.Auto;
+        var position = RustyUi.Cell($"{Position + 1} / {PageCount}", numeric: true);
+        AutomationProperties.SetName(position, $"Page {Position + 1} of {PageCount}");
+        var zoomControls = ScanZoomControls();
+        var commands = RustyUi.Toolbar(Strip(back, position, next), zoomControls);
+        commands.HorizontalAlignment = HorizontalAlignment.Right;
+        toolbar.Content = RustyUi.Pair(label, commands, 668, .85);
         switch (section)
         {
             case Section.Scan: BuildScan(); break;
-            case Section.Edit: BuildAdjustments(); break;
+            case Section.Edit: BuildAdjustments(zoomControls, draft); break;
             case Section.Pages: BuildSequence(); break;
             case Section.Text: BuildText(); break;
             case Section.Export: BuildExport(); break;
@@ -356,32 +418,45 @@ public sealed partial class MainWindow
     {
         if (live)
         {
-            Add(Heading("Camera active"), Detail("Frame one sheet. Capture stops the camera and adds the displayed frame to this scan."),
-                Strip(ActionButton("Capture", CaptureAsync, true), ActionButton("Stop camera", () => PerformAsync("Stopping camera…", StopCameraAsync))));
+            var capture = ActionButton("Capture", CaptureAsync, true);
+            ToolTipService.SetToolTip(capture, "Capture this page (Space)");
+            Add(Heading("Frame one sheet"), RustyUi.Toolbar(capture, ActionButton("Stop camera", () => PerformAsync("Stopping camera…", StopCameraAsync))),
+                Detail("Press Space to capture. This stops the camera and adds the displayed frame to your scan."));
             return;
         }
         if (section != Section.Scan && !HasPages)
         {
-            Add(Heading("Start a scan"), Detail("Import photos or capture a document. Both keep your originals unchanged."),
-                ActionButton("Go to Scan", () => { GoTo((int)Section.Scan); return Task.CompletedTask; }));
+            var task = section switch
+            {
+                Section.Edit => "Set the crop corners, straighten the page or change the finish.",
+                Section.Text => "Recognize and proofread text alongside the image.",
+                Section.Pages => "Review thumbnails and arrange the pages for export.",
+                _ => "Save the scan as PDF, images or UTF-8 text."
+            };
+            Add(Heading("Add a page first"), Detail(task), ActionButton("Scan with a camera", () => { GoTo((int)Section.Scan); return Task.CompletedTask; }));
             return;
         }
-        var filter = new ComboBox { Header = "Default finish", ItemsSource = Filters, SelectedIndex = defaultFilter };
+        var filter = new ComboBox { Header = "Default finish", ItemsSource = Filters, SelectedIndex = defaultFilter, HorizontalAlignment = HorizontalAlignment.Stretch };
         filter.SelectionChanged += (_, _) => { if (filter.SelectedIndex >= 0) defaultFilter = filter.SelectedIndex; };
         var automatic = new CheckBox { Content = "Detect page edges", IsChecked = autoCrop };
         automatic.Click += (_, _) => autoCrop = automatic.IsChecked == true;
-        Add(Heading("New pages"), Detail("Import photos or capture a sheet against a contrasting background. Check corners before exporting."),
-            filter, automatic, Detail("Drop or import up to 48 local photos, 80 MiB each or 120 MP per scan. If one photo fails, none of this selection is added."));
+        Add(Heading("New pages"), filter, automatic, Detail("Use a contrasting background and check the corners before exporting. If a photo fails, none of that selection is added."));
+        if (HasPages) Add(Detail("Up to 48 photos · 80 MiB each · 120 MP per scan."));
         if (HasPages) Add(ActionButton("Resume editing", () => { GoTo((int)Section.Edit); return Task.CompletedTask; }));
         Add(Heading("Camera"),
-            Detail("Find devices only when needed. Camera access starts separately, never with audio."),
-            ActionButton("Find cameras", () => PerformAsync("Finding cameras…", async () =>
+            Detail("Finding devices doesn’t start a camera. Capture uses video only."),
+            ActionButton(searchedCameras ? "Refresh cameras" : "Find cameras", () => PerformAsync("Finding cameras…", async () =>
             {
                 var devices = await CallAsync(new { op = "cameras" });
                 cameras = devices.EnumerateArray().Select(d => d.GetString() ?? "Camera").ToArray();
                 deviceIndex = 0;
+                searchedCameras = true;
             })));
-        if (cameras.Length == 0) return;
+        if (cameras.Length == 0)
+        {
+            if (searchedCameras) Add(Detail("No color cameras found. Connect or enable a camera and refresh the list."));
+            return;
+        }
         var camera = new ComboBox { Header = "Color camera", ItemsSource = cameras, SelectedIndex = deviceIndex, HorizontalAlignment = HorizontalAlignment.Stretch };
         camera.SelectionChanged += (_, _) => deviceIndex = camera.SelectedIndex;
         Add(camera, ActionButton("Start camera", () => PerformAsync("Connecting camera…", async () =>
