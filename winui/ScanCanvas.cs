@@ -20,6 +20,7 @@ public sealed partial class MainWindow
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     };
     private double zoom = 1;
+    private Action? showZoom;
     private Action? drawSelection, switchView;
     private Action<int>? chooseCorner;
     private Action<int, int>? nudgeCorner;
@@ -105,7 +106,7 @@ public sealed partial class MainWindow
         cropPointer = null;
         loupe = null;
         invalidCrop = false;
-        drawSelection = switchView = null;
+        drawSelection = switchView = showZoom = null;
         nudgeCorner = null;
         chooseCorner = null;
         findCorner = null;
@@ -126,6 +127,7 @@ public sealed partial class MainWindow
     {
         var old = zoom;
         zoom = Math.Clamp(scale, 1, 5);
+        showZoom?.Invoke();
         SizeCanvas();
         if (old == zoom) return;
         double x = (viewport.HorizontalOffset + viewport.ActualWidth / 2) * zoom / old - viewport.ActualWidth / 2;
@@ -138,10 +140,20 @@ public sealed partial class MainWindow
         var less = IconButton("\uE71F", "Zoom out");
         var fit = IconButton("\uE9A6", "Fit scan");
         var more = IconButton("\uE8A3", "Zoom in");
+        var amount = RustyUi.Cell("", numeric: true);
+        amount.MinWidth = 48;
+        ToolTipService.SetToolTip(amount, "Zoom relative to fit scan");
+        showZoom = () =>
+        {
+            amount.Text = $"{zoom:P0}";
+            less.IsEnabled = fit.IsEnabled = zoom > 1;
+            more.IsEnabled = zoom < 5;
+        };
+        showZoom();
         less.Click += (_, _) => ZoomScan(zoom / 1.25);
         fit.Click += (_, _) => ZoomScan(1);
         more.Click += (_, _) => ZoomScan(zoom * 1.25);
-        return Strip(less, fit, more);
+        return Strip(less, amount, fit, more);
     }
 
     private static bool ValidCrop(double[][] q)
